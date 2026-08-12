@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PlugnPay Remote Client sample (Python).
+"""PlugnPay Remote Client sample (Python 3.14+).
 
 This code is NOT officially supported by Plug 'n Pay Technologies Inc.
 
@@ -8,19 +8,29 @@ Admin) to use this module. See the README for complete instructions.
 
 Set PUBLISHER_NAME / PUBLISHER_PASSWORD / PUBLISHER_EMAIL below, then either:
 
-  * Post an HTML form to this script (see collect.html)
-  * Run it from the command line for a sample auth
-  * Import post_transaction() from another Python program
+  * python3 plugnpay.py serve   — local HTTP form (collect.html)
+  * python3 plugnpay.py         — command-line sample auth
+  * from plugnpay import post_transaction
 """
 
-import os
 import sys
+
+if sys.version_info < (3, 14):
+    raise SystemExit('This sample requires Python 3.14 or newer.')
+
 from html import escape
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from string.templatelib import Interpolation, Template
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
 
+type Fields = dict[str, str]
+
 PNP_POST_URL = 'https://pay1.plugnpay.com/payment/pnpremote.cgi'
+COLLECT_HTML = Path(__file__).with_name('collect.html')
+DEFAULT_PORT = 8000
 
 # Set PnP account credentials here (not in the HTML form):
 PUBLISHER_NAME = '{gateway_account}'      # replace with your PlugnPay account username
@@ -67,54 +77,56 @@ RESULT_MESSAGES = {
 }
 
 
-def parse_gateway_response(body):
+def flatten_query(body: str) -> Fields:
     parsed = parse_qs(body, keep_blank_values=True)
     return {key: values[-1] if values else '' for key, values in parsed.items()}
 
 
-def post_transaction(fields, timeout=30):
+def html(template: Template) -> str:
+    """Render a PEP 750 t-string with HTML-escaped interpolations."""
+    parts: list[str] = []
+    for item in template:
+        match item:
+            case str() as text:
+                parts.append(text)
+            case Interpolation(value=value):
+                parts.append(escape(str(value), quote=True))
+    return ''.join(parts)
+
+
+def post_transaction(fields: Fields, timeout: float = 30) -> Fields:
     """POST Remote Client fields to pnpremote.cgi and return a flat dict."""
     body = urlencode(fields).encode('utf-8')
     request = Request(PNP_POST_URL, data=body, method='POST')
     request.add_header('Content-Type', 'application/x-www-form-urlencoded')
-    request.add_header('User-Agent', 'python')
+    request.add_header(
+        'User-Agent',
+        f'python/{sys.version_info.major}.{sys.version_info.minor}',
+    )
     try:
         with urlopen(request, timeout=timeout) as response:
             raw = response.read().decode('utf-8', errors='replace')
     except URLError as exc:
         return {
             'FinalStatus': 'problem',
-            'MErrMsg': 'Unable to connect to payment gateway: %s' % exc.reason,
+            'MErrMsg': f'Unable to connect to payment gateway: {exc.reason}',
         }
     if not raw:
         return {
             'FinalStatus': 'problem',
             'MErrMsg': 'Blank gateway response. Check outbound HTTPS / firewall / CA certs.',
         }
-    return parse_gateway_response(raw)
+    return flatten_query(raw)
 
 
-def read_form():
-    method = os.environ.get('REQUEST_METHOD', '').upper()
-    if method == 'POST':
-        length = int(os.environ.get('CONTENT_LENGTH') or 0)
-        raw = sys.stdin.read(length)
-    elif method == 'GET':
-        raw = os.environ.get('QUERY_STRING', '')
-    else:
-        return {}
-    parsed = parse_qs(raw, keep_blank_values=True)
-    return {key: values[-1] if values else '' for key, values in parsed.items()}
-
-
-def build_request(form):
+def build_request(form: Fields, *, client_ip: str = '') -> Fields:
     """Build the gateway payload. Credentials always come from this file."""
-    fields = {
+    fields: Fields = {
         'publisher-name': PUBLISHER_NAME,
         'publisher-password': PUBLISHER_PASSWORD,
         'publisher-email': PUBLISHER_EMAIL,
         'mode': form.get('mode') or 'auth',
-        'ipaddress': os.environ.get('REMOTE_ADDR', ''),
+        'ipaddress': client_ip,
     }
     for name in FORM_FIELDS:
         value = form.get(name)
@@ -122,7 +134,7 @@ def build_request(form):
             fields[name] = value
     if form.get('shipname'):
         fields['shipinfo'] = '1'
-        fields['shipname'] = form.get('shipname')
+        fields['shipname'] = form.get('shipname', '')
         fields['address1'] = form.get('address1') or fields.get('card-address1', '')
         fields['address2'] = form.get('address2') or fields.get('card-address2', '')
         fields['city'] = form.get('city') or fields.get('card-city', '')
@@ -137,7 +149,7 @@ def build_request(form):
     return fields
 
 
-def sample_fields():
+def sample_fields() -> Fields:
     """CLI demo payload. Replace card data / credentials before a live test."""
     return {
         'publisher-name': PUBLISHER_NAME,
@@ -158,47 +170,90 @@ def sample_fields():
     }
 
 
-def render_result(transaction):
+def render_result(transaction: Fields) -> str:
     status = transaction.get('FinalStatus') or 'error'
     order_id = transaction.get('orderID', '')
     err_msg = transaction.get('MErrMsg', '')
     message = RESULT_MESSAGES.get(
         status, 'There was an error processing your transaction.'
     )
-    title = escape(status[:1].upper() + status[1:] if status else 'Error')
-    parts = [
-        'Content-Type: text/html; charset=utf-8',
-        '',
-        '<!DOCTYPE html>',
-        '<html lang="en-US">',
-        '<head>',
-        '<meta charset="utf-8">',
-        '<title>%s</title>' % title,
-        '</head>',
-        '<body>',
-        '<p>%s</p>' % escape(message),
-    ]
+    title = status[:1].upper() + status[1:] if status else 'Error'
+    page = html(t'''<!DOCTYPE html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+</head>
+<body>
+<p>{message}</p>
+''')
     if order_id:
-        parts.append('<p>Order ID: %s</p>' % escape(order_id))
+        page += html(t'<p>Order ID: {order_id}</p>\n')
     if status != 'success' and err_msg:
-        parts.append('<p>%s</p>' % escape(err_msg))
-    parts.extend(['</body>', '</html>'])
-    sys.stdout.write('\n'.join(parts) + '\n')
+        page += html(t'<p>{err_msg}</p>\n')
+    return page + '</body>\n</html>\n'
 
 
-def print_pairs(transaction):
+def print_pairs(transaction: Fields) -> None:
     for key in sorted(transaction):
-        sys.stdout.write('%s=%s\n' % (key, transaction[key]))
+        print(f'{key}={transaction[key]}')
 
 
-def main():
-    if os.environ.get('REQUEST_METHOD'):
-        transaction = post_transaction(build_request(read_form()))
+def pairs_text(transaction: Fields) -> str:
+    return ''.join(f'{key}={transaction[key]}\n' for key in sorted(transaction))
+
+
+class RemoteClientHandler(BaseHTTPRequestHandler):
+    """Stdlib replacement for CGI (http.server CGI support is deprecated)."""
+
+    def do_GET(self) -> None:
+        path = self.path.split('?', 1)[0]
+        if path in {'/', '/collect.html'}:
+            if not COLLECT_HTML.is_file():
+                self._send(404, 'text/plain; charset=utf-8', b'collect.html not found\n')
+                return
+            self._send(200, 'text/html; charset=utf-8', COLLECT_HTML.read_bytes())
+            return
+        self._send(404, 'text/plain; charset=utf-8', b'Not found\n')
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get('Content-Length', '0') or 0)
+        raw = self.rfile.read(length).decode('utf-8', errors='replace')
+        form = flatten_query(raw)
+        transaction = post_transaction(
+            build_request(form, client_ip=self.client_address[0])
+        )
         if HANDLE_POST_PROCESS:
-            render_result(transaction)
+            body = render_result(transaction).encode('utf-8')
+            self._send(200, 'text/html; charset=utf-8', body)
         else:
-            sys.stdout.write('Content-Type: text/plain; charset=utf-8\n\n')
-            print_pairs(transaction)
+            self._send(200, 'text/plain; charset=utf-8', pairs_text(transaction).encode('utf-8'))
+
+    def _send(self, code: int, content_type: str, body: bytes) -> None:
+        self.send_response(code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def run_server(port: int = DEFAULT_PORT) -> None:
+    server = HTTPServer(('127.0.0.1', port), RemoteClientHandler)
+    print(f'Serving collect.html on http://127.0.0.1:{port}/  (Ctrl+C to stop)', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\nStopped.')
+    finally:
+        server.server_close()
+
+
+def main() -> None:
+    if sys.argv[1:] and sys.argv[1] == 'serve':
+        port = DEFAULT_PORT
+        if len(sys.argv) >= 3:
+            port = int(sys.argv[2])
+        run_server(port)
         return
 
     transaction = post_transaction(sample_fields())
