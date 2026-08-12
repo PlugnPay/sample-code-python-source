@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+<meta charset="utf-8">
+<title>Pay for your order</title>
+</head>
+<body>
+<form method="post" action="plugnpay.py">
+<!-- PnP account credentials are set in plugnpay.py, not in this form. -->
+<input type="hidden" name="mode" value="auth">
+
+<p>Name: <input type="text" name="card-name" size="30" maxlength="30"></p>
+<p>Email: <input type="text" name="email" size="30" maxlength="49"></p>
+<p>Address1: <input type="text" name="card-address1" size="30" maxlength="30"></p>
+<p>Address2: <input type="text" name="card-address2" size="30" maxlength="30"></p>
+<p>City: <input type="text" name="card-city" size="30" maxlength="30"></p>
+<p>State: <input type="text" name="card-state" size="2" maxlength="2"></p>
+<p>Zip: <input type="text" name="card-zip" size="12" maxlength="12"></p>
+<p>Country: <input type="text" name="card-country" size="2" maxlength="2" value="US"></p>
+
+<p>Card Number: <input type="text" name="card-number" size="20" maxlength="20"></p>
+<p>Card Exp Date: <input type="text" name="card-exp" size="6" maxlength="6"> (MM/YY)</p>
+<p>Card CVV: <input type="text" name="card-cvv" size="4" maxlength="4"></p>
+<p>Amount: <input type="text" name="card-amount" size="6" maxlength="6"></p>
+
+<p><input type="submit" value="Submit"></p>
+</form>
+</body>
+</html>
